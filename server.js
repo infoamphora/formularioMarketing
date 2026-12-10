@@ -402,6 +402,10 @@ async function loginSapForCompany(companyDb, debugLog) {
   );
 }
 
+// Grupos de socio (mismos códigos en las tres CompanyDB).
+const GROUP_FIDELIZACION = 185;
+const GROUP_NACIONALES = 100;
+
 // Métodos de pago marcados como "Incluir" en el maestro de socios de SAP.
 const BP_PAYMENT_METHODS = [
   "CHEQUE",
@@ -425,7 +429,7 @@ function buildBusinessPartner(data) {
     CardCode: cardCode,
     CardName: data.name,
     CardType: "cCustomer",
-    GroupCode: 100,
+    GroupCode: GROUP_FIDELIZACION,
     CardForeignName: data.name,
     DebitorAccount: "1141003",
     FederalTaxID: normalizeRut(data.rut),
@@ -487,6 +491,7 @@ function sanitizePartnerForClient(partner) {
 function buildOptionalPartnerUpdate(data) {
   const payload = {
     FederalTaxID: normalizeRut(data.rut),
+    GroupCode: GROUP_FIDELIZACION,
     Cellular: data.phone || undefined,
     Phone1: data.phone || undefined,
     EmailAddress: data.email || undefined,
@@ -1028,11 +1033,25 @@ const server = http.createServer((req, res) => {
   sendJson(res, 405, { message: "Método no permitido." });
 });
 
-assertRequiredSapConfig();
+// robot.js reutiliza las funciones SAP sin levantar el servidor web.
+if (require.main === module) {
+  assertRequiredSapConfig();
 
-server.listen(PORT, () => {
-  const localUrl = APP_BASE_PATH
-    ? `http://localhost:${PORT}${APP_BASE_PATH}`
-    : `http://localhost:${PORT}`;
-  console.log(`Formulario disponible en ${localUrl}`);
-});
+  server.listen(PORT, () => {
+    const localUrl = APP_BASE_PATH
+      ? `http://localhost:${PORT}${APP_BASE_PATH}`
+      : `http://localhost:${PORT}`;
+    console.log(`Formulario disponible en ${localUrl}`);
+  });
+}
+
+module.exports = {
+  assertRequiredSapConfig,
+  requestSap,
+  loginSapForCompany,
+  updateBusinessPartner,
+  escapeOData,
+  resolveCompanyDbFromBrand,
+  GROUP_FIDELIZACION,
+  GROUP_NACIONALES,
+};

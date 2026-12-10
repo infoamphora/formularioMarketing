@@ -33,7 +33,7 @@ Luego abre `http://localhost:3000`. Tambien puede abrirse `index.html` como arch
 - Campo fecha nacimiento: `U_GSP_BIRTHDATE`
 - Campo envio TPV: `U_GSP_SENDTPV='Y'`
 - Telefono: se envia a `Cellular` y `Phone1`.
-- Al crear un socio nuevo se envia `CardType='cCustomer'`, `GroupCode=100`, `CardForeignName` igual al nombre ingresado, `DebitorAccount='1141003'`, `U_GSP_SubGroupCode=2` y `U_GSP_SubGroupName='PERSONA NATURAL'`.
+- Al crear un socio nuevo se envia `CardType='cCustomer'`, `GroupCode=185` (Fidelizacion), `CardForeignName` igual al nombre ingresado, `DebitorAccount='1141003'`, `U_GSP_SubGroupCode=2` y `U_GSP_SubGroupName='PERSONA NATURAL'`.
 - CardCode: `C+RUT`, por ejemplo `C17273201-1`
 - RUT en OCRD: se envia y se busca en Service Layer como `FederalTaxID`, que corresponde a `LicTradNum`.
 - El RUT se normaliza sin puntos y con guion antes de crear o actualizar, por ejemplo `17.273.201-1` y `172732011` quedan como `17273201-1`.
@@ -48,6 +48,21 @@ La busqueda de socios existentes se realiza con `$filter` sobre `CardCode` y `Fe
 Si SAP devuelve un socio sin `CardCode`, el backend repite la busqueda sin `$select`. Si aun asi no recibe el codigo, detiene la actualizacion para evitar llamadas a `BusinessPartners('null')`.
 
 Si el proxy devuelve `502 Proxy Error` durante el `PATCH` de un socio existente, el backend reintenta la actualizacion con `POST` y headers `X-HTTP-Method: PATCH` / `X-HTTP-Method-Override: PATCH`.
+
+Al actualizar un socio existente tambien se asigna siempre `GroupCode=185` (Fidelizacion), aunque estuviera en otro grupo.
+
+## Robot de fidelizacion
+
+`robot.js` corre como proceso aparte. Cada 10 minutos (`ROBOT_INTERVAL_MIN` en `.env`) revisa en las tres CompanyDB las facturas/boletas nuevas (`Invoices`, no canceladas) con alguna linea `U_GSP_OFFCODE='214'`. Si el socio de la venta esta en Fidelizacion (185), lo pasa a Clientes Nacionales (100).
+
+- La primera vez solo registra la ultima factura existente; cuenta solo las ventas posteriores a su activacion.
+- Guarda la ultima factura revisada por CompanyDB en `robot-state.json` (ignorado por git). Si falla, el estado no avanza y se reintenta en el siguiente ciclo.
+
+```bash
+node robot.js --once                               # un ciclo y termina
+pm2 start robot.js --name robot-fidelizacion && pm2 save
+node robot.test.js                                 # prueba con SAP simulado
+```
 
 ## Seguridad
 
