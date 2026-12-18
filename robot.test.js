@@ -1,11 +1,14 @@
 // Prueba de robot.js con un SAP simulado. Uso: node robot.test.js
 const assert = require("assert");
-const { runCompany, hasOffer } = require("./robot");
+const { runCompany, hasOffer, parseTpvRef } = require("./robot");
 
-function fakeSap({ invoices, groups }) {
+// tpvOffers: { "<número venta TPV>": ["213", "214"] } simula @GSP_TPVDISCOUNTS.
+function fakeSap({ invoices = [], groups = {}, tpvOffers = {} }) {
   const updates = [];
+  const tpvQueries = [];
   return {
     updates,
+    tpvQueries,
     GROUP_FIDELIZACION: 185,
     GROUP_NACIONALES: 100,
     escapeOData: (v) => String(v).replace(/'/g, "''"),
@@ -20,37 +23,69 @@ function fakeSap({ invoices, groups }) {
         if (url.includes("$skip=1")) return { data: { value: invoices.slice(1) } };
         return { data: { value: invoices.slice(0, 1), "odata.nextLink": "Invoices?$skip=1" } };
       }
+      if (url.startsWith("U_GSP_TPVDISCOUNTS?")) {
+        tpvQueries.push(url);
+        const docNum = url.match(/U_GSP_DOCNUM eq (\d+)/)[1];
+        const offer = url.match(/U_GSP_OFFCODE eq '(\w+)'/)[1];
+        return { data: { value: (tpvOffers[docNum] || []).includes(offer) ? [{ Code: "x" }] : [] } };
+      }
       const cardCode = url.match(/CardCode eq '(.+)'/)[1];
       return { data: { value: cardCode in groups ? [{ CardCode: cardCode, GroupCode: groups[cardCode] }] : [] } };
     },
   };
 }
 
+const line = (code) => ({ DocumentLines: [{ U_GSP_OFFCODE: code }] });
+
 (async () => {
-  assert.strictEqual(hasOffer({ DocumentLines: [{ U_GSP_OFFCODE: "214" }] }), true);
-  assert.strictEqual(hasOffer({ DocumentLines: [{ U_GSP_OFFCODE: 214 }] }), true);
-  assert.strictEqual(hasOffer({ DocumentLines: [{ U_GSP_OFFCODE: "2140" }, {}] }), false);
-  assert.strictEqual(hasOffer({}), false);
+  assert.deepStrictEqual(parseTpvRef("VTI - 89A - CAJA 01 - 109788"), {
+    docType: "VTI",
+    whsCode: "89A",
+    cashBox: "CAJA 01",
+    docNum: 109788,
+  });
+  assert.strictEqual(parseTpvRef(""), null);
+  assert.strictEqual(parseTpvRef("VTI - 89A - CAJA 01"), null);
+  assert.strictEqual(parseTpvRef("VTI - 89A - CAJA 01 - X1"), null);
+
+  const none = fakeSap({});
+  assert.strictEqual(await hasOffer(line("214"), [], none), true);
+  assert.strictEqual(await hasOffer(line(214), [], none), true);
+  assert.strictEqual(await hasOffer({ DocumentLines: [{ U_GSP_OFFCODE: "2140" }, {}] }, [], none), false);
+  assert.strictEqual(await hasOffer({}, [], none), false);
+  assert.deepStrictEqual(none.tpvQueries, [], "sin '*' no se consulta la tabla del TPV");
+
+  // "*" sin referencia TPV válida: no se puede verificar, no cuenta.
+  assert.strictEqual(await hasOffer({ DocEntry: 1, ...line("*") }, [], none), false);
+
+  // "*" con referencia: se consulta @GSP_TPVDISCOUNTS de esa venta.
+  const tpv = fakeSap({ tpvOffers: { 109788: ["213", "214"], 200: ["213"] } });
+  assert.strictEqual(await hasOffer({ U_GSP_TPVREF: "VTI - 89A - CAJA 01 - 109788", ...line("*") }, [], tpv), true);
+  assert.strictEqual(await hasOffer({ U_GSP_TPVREF: "VTI - 89A - CAJA 01 - 200", ...line("*") }, [], tpv), false);
+  assert.match(tpv.tpvQueries[0], /U_GSP_WHSCODE eq '89A' and U_GSP_CASHBOX eq 'CAJA 01' and U_GSP_DOCTYPE eq 'VTI' and U_GSP_DOCNUM eq 109788 and U_GSP_OFFCODE eq '214'/);
 
   // Primera ejecución: guarda el último DocEntry y no promueve a nadie.
-  const first = fakeSap({ invoices: [], groups: {} });
+  const first = fakeSap({});
   assert.strictEqual(await runCompany("AMPHORA", undefined, first), 50);
   assert.deepStrictEqual(first.updates, []);
 
   const sap = fakeSap({
     invoices: [
-      { DocEntry: 51, CardCode: "C1-9", DocumentLines: [{ U_GSP_OFFCODE: "214" }] }, // 185 → 100
-      { DocEntry: 52, CardCode: "C2-7", DocumentLines: [{ U_GSP_OFFCODE: "214" }] }, // ya en 100
-      { DocEntry: 53, CardCode: "C3-5", DocumentLines: [{ U_GSP_OFFCODE: "999" }] }, // otra oferta
-      { DocEntry: 54, CardCode: "C4-K", DocumentLines: [{ U_GSP_OFFCODE: "214" }] }, // otro grupo
+      { DocEntry: 51, CardCode: "C1-9", ...line("214") }, // 185 → 100
+      { DocEntry: 52, CardCode: "C2-7", ...line("214") }, // ya en 100
+      { DocEntry: 53, CardCode: "C3-5", ...line("999") }, // otra oferta
+      { DocEntry: 54, CardCode: "C4-K", ...line("214") }, // otro grupo
+      { DocEntry: 55, CardCode: "C5-3", U_GSP_TPVREF: "VTI - 89A - CAJA 01 - 300", ...line("*") }, // 213+214 → 100
+      { DocEntry: 56, CardCode: "C6-1", U_GSP_TPVREF: "VTI - 89A - CAJA 01 - 301", ...line("*") }, // * sin 214
     ],
-    groups: { "C1-9": 185, "C2-7": 100, "C3-5": 185, "C4-K": 120 },
+    groups: { "C1-9": 185, "C2-7": 100, "C3-5": 185, "C4-K": 120, "C5-3": 185, "C6-1": 185 },
+    tpvOffers: { 300: ["213", "214"], 301: ["213", "97"] },
   });
-  assert.strictEqual(await runCompany("AMPHORA", 50, sap), 54);
-  assert.deepStrictEqual(sap.updates, [["C1-9", 100]]);
+  assert.strictEqual(await runCompany("AMPHORA", 50, sap), 56);
+  assert.deepStrictEqual(sap.updates, [["C1-9", 100], ["C5-3", 100]]);
 
   // Sin ventas nuevas el estado no cambia.
-  assert.strictEqual(await runCompany("AMPHORA", 54, fakeSap({ invoices: [], groups: {} })), 54);
+  assert.strictEqual(await runCompany("AMPHORA", 56, fakeSap({})), 56);
 
   console.log("robot.test.js OK");
 })().catch((error) => {

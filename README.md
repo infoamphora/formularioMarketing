@@ -53,13 +53,15 @@ Al actualizar un socio existente tambien se asigna siempre `GroupCode=185` (Fide
 
 ## Robot de fidelizacion
 
-`robot.js` corre como proceso aparte. Cada 10 minutos (`ROBOT_INTERVAL_MIN` en `.env`) revisa en las tres CompanyDB las facturas/boletas nuevas (`Invoices`, no canceladas) con alguna linea `U_GSP_OFFCODE='214'`. Si el socio de la venta esta en Fidelizacion (185), lo pasa a Clientes Nacionales (100).
+`robot.js` corre como proceso aparte. Cada 10 minutos (`ROBOT_INTERVAL_MIN` en `.env`) revisa en las tres CompanyDB las facturas/boletas nuevas (`Invoices`, no canceladas) con la oferta 214. Si el socio de la venta esta en Fidelizacion (185), lo pasa a Clientes Nacionales (100).
 
+- Deteccion de la oferta: si una linea tiene `U_GSP_OFFCODE='214'`, cuenta. Si tiene `*` (varias ofertas combinadas en la linea), el robot toma la Referencia TPV de la factura (`OINV.U_GSP_TPVREF`, formato `VTI - 89A - CAJA 01 - 109788`) y busca en la tabla `@GSP_TPVDISCOUNTS` de esa venta una fila con `U_GSP_OFFCODE='214'`.
 - La primera vez solo registra la ultima factura existente; cuenta solo las ventas posteriores a su activacion.
 - Guarda la ultima factura revisada por CompanyDB en `robot-state.json` (ignorado por git). Si falla, el estado no avanza y se reintenta en el siguiente ciclo.
 
 ```bash
 node robot.js --once                               # un ciclo y termina
+node robot.js --check "VTI - 89A - CAJA 01 - 109788" AMPHORA   # revisa una venta TPV, sin cambiar nada
 pm2 start robot.js --name robot-fidelizacion && pm2 save
 node robot.test.js                                 # prueba con SAP simulado
 ```

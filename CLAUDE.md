@@ -11,6 +11,7 @@ Formulario web (Interandina de Comercio) que registra clientes y crea/actualiza 
 ```bash
 node server.js         # sirve en http://localhost:3000 (o PORT)
 node robot.js --once   # un ciclo del robot de fidelización
+node robot.js --check "VTI - 89A - CAJA 01 - 109788" AMPHORA   # ¿esa venta TPV tiene la oferta 214?
 node robot.test.js     # única prueba: robot con SAP simulado
 ```
 
@@ -42,7 +43,7 @@ node robot.test.js     # única prueba: robot con SAP simulado
 
 ### Robot de fidelización (`robot.js`)
 
-Proceso aparte que importa helpers de `server.js` (`module.exports`; el servidor solo escucha si `require.main === module`). Cada `ROBOT_INTERVAL_MIN` (10) minutos, por marca: lee `Invoices` con `DocEntry` mayor al guardado en `robot-state.json`, filtra en JS las líneas `U_GSP_OFFCODE='214'` (Service Layer no filtra por campos de `DocumentLines`) y pasa el socio de 185 a 100 (Clientes Nacionales). Sin estado previo, solo marca el punto de partida.
+Proceso aparte que importa helpers de `server.js` (`module.exports`; el servidor solo escucha si `require.main === module`). Cada `ROBOT_INTERVAL_MIN` (10) minutos, por marca: lee `Invoices` con `DocEntry` mayor al guardado en `robot-state.json`, filtra en JS las líneas `U_GSP_OFFCODE='214'` (Service Layer no filtra por campos de `DocumentLines`). Si la línea trae `*` (ofertas combinadas), parsea `OINV.U_GSP_TPVREF` (`TIPO - TIENDA - CAJA - NÚMERO`) y busca la oferta en la tabla de usuario `U_GSP_TPVDISCOUNTS` (`U_GSP_WHSCODE`, `U_GSP_CASHBOX`, `U_GSP_DOCTYPE`, `U_GSP_DOCNUM` numérico, `U_GSP_OFFCODE`). Luego pasa el socio de 185 a 100 (Clientes Nacionales). Sin estado previo, solo marca el punto de partida.
 
 ## Repositorio
 
