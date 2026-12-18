@@ -19,9 +19,10 @@ function fakeSap({ invoices = [], groups = {}, tpvOffers = {} }) {
       const url = decodeURIComponent(endpoint);
       if (url.startsWith("Invoices?$select=DocEntry&")) return { data: { value: [{ DocEntry: 50 }] } };
       if (url.startsWith("Invoices?")) {
-        // Simula paginación: primera página con nextLink, segunda sin él.
-        if (url.includes("$skip=1")) return { data: { value: invoices.slice(1) } };
-        return { data: { value: invoices.slice(0, 1), "odata.nextLink": "Invoices?$skip=1" } };
+        // Lotes por DocEntry: devuelve las siguientes $top facturas con DocEntry mayor al pedido.
+        const after = Number(url.match(/DocEntry gt (\d+)/)[1]);
+        const top = Number(url.match(/\$top=(\d+)/)[1]);
+        return { data: { value: invoices.filter((inv) => inv.DocEntry > after).slice(0, top) } };
       }
       if (url.startsWith("U_GSP_TPVDISCOUNTS?")) {
         tpvQueries.push(url);
@@ -86,6 +87,26 @@ const line = (code) => ({ DocumentLines: [{ U_GSP_OFFCODE: code }] });
 
   // Sin ventas nuevas el estado no cambia.
   assert.strictEqual(await runCompany("AMPHORA", 56, fakeSap({})), 56);
+
+  // Muchas facturas: se procesan en lotes de 20 y se guarda el avance de cada lote.
+  const many = Array.from({ length: 45 }, (_, i) => ({ DocEntry: 101 + i, CardCode: `C${101 + i}`, ...line("999") }));
+  many[44] = { DocEntry: 145, CardCode: "C145", ...line("214") };
+  const batches = fakeSap({ invoices: many, groups: { C145: 185 } });
+  const progress = [];
+  assert.strictEqual(await runCompany("AMPHORA", 100, batches, (last) => progress.push(last)), 145);
+  assert.deepStrictEqual(progress, [120, 140, 145]);
+  assert.deepStrictEqual(batches.updates, [["C145", 100]]);
+
+  // Si un lote falla, el avance de los lotes anteriores ya quedó guardado.
+  const failing = fakeSap({ invoices: many, groups: {} });
+  const realRequest = failing.requestSap;
+  failing.requestSap = async (method, endpoint, ...rest) => {
+    if (decodeURIComponent(endpoint).includes("DocEntry gt 120")) throw new Error("Timeout conectando a SAP");
+    return realRequest(method, endpoint, ...rest);
+  };
+  const saved = [];
+  await assert.rejects(runCompany("AMPHORA", 100, failing, (last) => saved.push(last)), /Timeout/);
+  assert.deepStrictEqual(saved, [120]);
 
   console.log("robot.test.js OK");
 })().catch((error) => {

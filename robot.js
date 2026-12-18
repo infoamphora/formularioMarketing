@@ -8,7 +8,8 @@ const sap = require("./server");
 
 const OFFER_CODE = "214";
 const BRANDS = ["AMPHORA", "RENATTA", "SCALPERS"];
-const INTERVAL_MS = Number(process.env.ROBOT_INTERVAL_MIN || 10) * 60 * 1000;
+const BATCH_SIZE = 20; // tamaño de página por defecto de Service Layer
+const INTERVAL_MS =Number(process.env.ROBOT_INTERVAL_MIN || 10) * 60 * 1000;
 const STATE_FILE = path.join(__dirname, "robot-state.json");
 
 function log(message) {
@@ -61,17 +62,6 @@ async function hasOffer(invoice, cookies, deps) {
   return tpvSaleHasOffer(tpv, cookies, deps);
 }
 
-async function getAll(endpoint, cookies, deps) {
-  const rows = [];
-  let next = endpoint;
-  while (next) {
-    const { data } = await deps.requestSap("GET", next, undefined, cookies);
-    rows.push(...(data.value || []));
-    next = data["odata.nextLink"] || data["@odata.nextLink"] || null;
-  }
-  return rows;
-}
-
 async function promoteIfFidelizacion(cardCode, cookies, deps) {
   const filter = encodeURIComponent(`CardCode eq '${deps.escapeOData(cardCode)}'`);
   const { data } = await deps.requestSap(
@@ -87,8 +77,10 @@ async function promoteIfFidelizacion(cardCode, cookies, deps) {
   return true;
 }
 
-// Procesa una empresa y devuelve el nuevo último DocEntry revisado.
-async function runCompany(brand, lastDocEntry, deps) {
+// Procesa una empresa por lotes y devuelve el último DocEntry revisado. Avanza por
+// DocEntry (no con $skip, que se vuelve lento) y avisa el avance de cada lote con
+// onProgress, para que un timeout no obligue a repetir lo ya revisado.
+async function runCompany(brand, lastDocEntry, deps, onProgress = () => {}) {
   const companyDb = deps.resolveCompanyDbFromBrand(brand);
   const { cookies } = await deps.loginSapForCompany(companyDb, () => {});
 
@@ -100,32 +92,52 @@ async function runCompany(brand, lastDocEntry, deps) {
     return start;
   }
 
-  const filter = encodeURIComponent(`DocEntry gt ${lastDocEntry} and Cancelled eq 'tNO'`);
-  const invoices = await getAll(
-    `Invoices?$select=DocEntry,CardCode,U_GSP_TPVREF,DocumentLines&$orderby=DocEntry&$filter=${filter}`,
-    cookies,
-    deps
-  );
-
   let last = lastDocEntry;
-  for (const invoice of invoices) {
-    if ((await hasOffer(invoice, cookies, deps)) && (await promoteIfFidelizacion(invoice.CardCode, cookies, deps))) {
-      log(`${brand}: ${invoice.CardCode} ${deps.GROUP_FIDELIZACION}→${deps.GROUP_NACIONALES} (DocEntry ${invoice.DocEntry}).`);
+  let reviewed = 0;
+  for (;;) {
+    const filter = encodeURIComponent(`DocEntry gt ${last} and Cancelled eq 'tNO'`);
+    const { data } = await deps.requestSap(
+      "GET",
+      `Invoices?$select=DocEntry,CardCode,U_GSP_TPVREF,DocumentLines&$orderby=DocEntry&$top=${BATCH_SIZE}&$filter=${filter}`,
+      undefined,
+      cookies
+    );
+    const invoices = data.value || [];
+
+    for (const invoice of invoices) {
+      if ((await hasOffer(invoice, cookies, deps)) && (await promoteIfFidelizacion(invoice.CardCode, cookies, deps))) {
+        log(`${brand}: ${invoice.CardCode} ${deps.GROUP_FIDELIZACION}→${deps.GROUP_NACIONALES} (DocEntry ${invoice.DocEntry}).`);
+      }
     }
-    last = Math.max(last, invoice.DocEntry);
+    if (!invoices.length) break;
+
+    last = Math.max(last, ...invoices.map((invoice) => invoice.DocEntry));
+    reviewed += invoices.length;
+    onProgress(last);
+    if (invoices.length < BATCH_SIZE) break;
   }
+
+  if (reviewed) log(`${brand}: ${reviewed} facturas revisadas, hasta DocEntry ${last}.`);
   return last;
 }
 
 async function runCycle(deps = sap) {
   const state = readState();
+  const done = new Set();
   for (const brand of BRANDS) {
     try {
       const companyDb = deps.resolveCompanyDbFromBrand(brand);
-      state[companyDb] = await runCompany(brand, state[companyDb], deps);
-      writeState(state);
+      // Varias marcas pueden compartir la misma CompanyDB: se revisa una sola vez.
+      if (done.has(companyDb)) continue;
+      done.add(companyDb);
+
+      const save = (last) => {
+        state[companyDb] = last;
+        writeState(state);
+      };
+      save(await runCompany(brand, state[companyDb], deps, save));
     } catch (error) {
-      // Un error no avanza el estado: la factura se reintenta en el próximo ciclo.
+      // Lo guardado por lotes se conserva; el lote que falló se reintenta en el próximo ciclo.
       log(`${brand}: ERROR ${error.message}`);
     }
   }

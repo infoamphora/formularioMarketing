@@ -57,7 +57,8 @@ Al actualizar un socio existente tambien se asigna siempre `GroupCode=185` (Fide
 
 - Deteccion de la oferta: si una linea tiene `U_GSP_OFFCODE='214'`, cuenta. Si tiene `*` (varias ofertas combinadas en la linea), el robot toma la Referencia TPV de la factura (`OINV.U_GSP_TPVREF`, formato `VTI - 89A - CAJA 01 - 109788`) y busca en la tabla `@GSP_TPVDISCOUNTS` de esa venta una fila con `U_GSP_OFFCODE='214'`.
 - La primera vez solo registra la ultima factura existente; cuenta solo las ventas posteriores a su activacion.
-- Guarda la ultima factura revisada por CompanyDB en `robot-state.json` (ignorado por git). Si falla, el estado no avanza y se reintenta en el siguiente ciclo.
+- Revisa las facturas en lotes de 20 y guarda tras cada lote la ultima factura revisada por CompanyDB en `robot-state.json` (ignorado por git). Si SAP falla, solo se reintenta el lote que fallo en el siguiente ciclo. Las marcas que comparten CompanyDB se revisan una sola vez.
+- Para volver a revisar ventas pasadas, detener el robot, poner un DocEntry anterior en `robot-state.json` y reiniciarlo; solo cambia socios que sigan en 185.
 
 ```bash
 node robot.js --once                               # un ciclo y termina
